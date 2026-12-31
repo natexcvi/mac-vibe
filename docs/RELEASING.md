@@ -136,10 +136,12 @@ isn't needed locally.
 
 - **`CFBundleShortVersionString`** — the marketing version, from the tag
   (`v0.2.0` → `0.2.0`).
-- **`CFBundleVersion`** — the commit count (`git rev-list --count HEAD`). This
-  is what Sparkle compares to decide whether an update is newer, so it must
-  increase with every release. Because it counts commits, it does so on its
-  own as long as releases move forward.
+- **`CFBundleVersion`** — the Unix timestamp of the commit
+  (`git log -1 --format=%ct`). This is what Sparkle compares to decide whether
+  an update is newer, so it must increase with every release; a timestamp does
+  so on its own as long as releases move forward. (It used to be the commit
+  count, which squash merges can lower: 0.2.0 went out as build 7 after
+  0.1.0's build 8, so no client was offered it.)
 
 ## Verifying a release
 

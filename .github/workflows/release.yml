@@ -24,8 +24,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
-          # build.sh derives CFBundleVersion from the commit count, which needs
-          # the full history.
+          # build.sh falls back to `git describe --tags` for the version,
+          # which needs the full history.
           fetch-depth: 0
 
       - name: Resolve version

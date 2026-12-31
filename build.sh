@@ -20,10 +20,12 @@ ENTITLEMENTS="Resources/MacVibe.entitlements"
 # ── version ───────────────────────────────────────────────────────────────
 # Marketing version comes from $VERSION, else the current git tag, else the
 # value already in Info.plist. CFBundleVersion is what Sparkle compares, so it
-# must increase monotonically — we use the commit count.
+# must increase monotonically — we use the commit's timestamp. (The commit
+# count is not monotonic: squash-merging a branch that was released from
+# lowers it, which is how 0.2.0 shipped as build 7 after 0.1.0's build 8.)
 VERSION="${VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || true)}"
 VERSION="${VERSION:-0.1.0}"
-BUILD_NUMBER="${BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo 1)}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(git log -1 --format=%ct 2>/dev/null || echo 1)}"
 
 # ── code signing identity ─────────────────────────────────────────────────
 # Ad-hoc ("-") is fine for local runs but produces a signature that changes on
