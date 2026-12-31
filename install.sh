@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds a self-contained MacVibe.app (whisper model embedded) and installs it
-# to ~/Applications. Replaces any previous install.
+# Builds MacVibe.app and installs it to /Applications. Replaces any previous
+# install.
 #
 # Override the destination with: INSTALL_DIR=/Applications ./install.sh
 set -euo pipefail
@@ -11,14 +11,7 @@ INSTALL_DIR="${INSTALL_DIR:-/Applications}"
 APP_NAME="MacVibe"
 DEST="${INSTALL_DIR}/${APP_NAME}.app"
 
-# Ensure a whisper model is downloaded before we try to embed it.
-if ! compgen -G "RustSidecar/models/ggml-*.bin" >/dev/null; then
-    echo "▸ no whisper model present; running setup_model.sh"
-    ./RustSidecar/setup_model.sh
-fi
-
-echo "▸ building self-contained bundle"
-EMBED_MODEL=1 ./build.sh
+./build.sh
 
 # Stop any running instance so we can replace the bundle on disk.
 if pgrep -f "${APP_NAME}.app/Contents/MacOS/${APP_NAME}" >/dev/null; then

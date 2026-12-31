@@ -12,8 +12,8 @@ final class DictationCoordinator {
     }
 
     private var state: RuntimeState = .idle
-    /// Dictation is unavailable until the whisper weights are on disk — on a
-    /// fresh install that means a ~1.6 GB download.
+    /// Dictation is unavailable until the speech model is on disk — on a
+    /// fresh install that means a ~40 MB download.
     private var modelReady = false
     private var setupProgress: Double = 0
     private var downloadStarted = false
@@ -38,6 +38,12 @@ final class DictationCoordinator {
         transcriber.onStatusChange = { [weak self] text in
             self?.onStatusChange?(text)
         }
+        transcriber.onPartial = { [weak self] text in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.state == .recording else { return }
+                self.popup.show(.recording(text))
+            }
+        }
 
         Task { [weak self] in
             _ = await self?.recorder.requestPermission()
@@ -56,24 +62,35 @@ final class DictationCoordinator {
         }
     }
 
-    /// Resolves the speech model — downloading it on first launch — and only
-    /// then starts the sidecar. Runs once at startup.
+    /// Makes sure the speech model is on disk — downloading it on first
+    /// launch — and only then starts the sidecar. Runs once at startup.
     private func prepareModel() async {
         onStatusChange?("checking speech model…")
         do {
-            let modelURL = try await ModelManager.ensureAvailable { [weak self] fraction in
+            try await ModelManager.ensureInstalled(ModelManager.essentials(for: Prefs.language)) { [weak self] fraction in
                 Task { @MainActor [weak self] in
                     self?.reportDownloadProgress(fraction)
                 }
             }
+            ModelManager.removeLegacyModels()
             modelReady = true
             setupFailure = nil
             if downloadPopupVisible {
                 popup.hide()
                 downloadPopupVisible = false
             }
-            transcriber.launch(modelPath: modelURL)
+            transcriber.launch(modelDirectory: ModelManager.directory)
             onStatusChange?("ready — tap right ⌥")
+            // The other languages arrive in the background; the sidecar picks
+            // each one up as it lands. A failure here just leaves a language
+            // unavailable until the next launch retries.
+            Task.detached(priority: .utility) {
+                do {
+                    try await ModelManager.ensureInstalled(ModelManager.recognizers)
+                } catch {
+                    NSLog("Coordinator: background model download failed — %@", error.localizedDescription)
+                }
+            }
         } catch {
             let message = error.localizedDescription
             setupFailure = message
@@ -150,10 +167,17 @@ final class DictationCoordinator {
                   target.localizedName ?? "?", target.processIdentifier)
         }
 
+        guard ModelManager.recognizer(for: Prefs.language).isInstalled else {
+            popup.show(.error("Still downloading the speech model for this language — try again in a moment"))
+            popup.autoHide(after: 4)
+            return
+        }
+
         do {
-            _ = try recorder.start()
+            transcriber.begin()
+            try recorder.start { [transcriber] pcm in transcriber.append(pcm) }
             state = .recording
-            popup.show(.recording)
+            popup.show(.recording(""))
             onStatusChange?("recording")
         } catch {
             popup.show(.error(error.localizedDescription))
@@ -162,28 +186,20 @@ final class DictationCoordinator {
     }
 
     private func finishRecording() {
-        guard let audioURL = recorder.stop() else {
-            state = .idle
-            popup.hide()
-            return
-        }
+        recorder.stop()
         state = .processing
         popup.show(.transcribing)
         onStatusChange?("transcribing")
 
         Task { [weak self] in
-            await self?.runPipeline(audioURL: audioURL)
+            await self?.runPipeline()
         }
     }
 
-    private func runPipeline(audioURL: URL) async {
-        defer {
-            try? FileManager.default.removeItem(at: audioURL)
-        }
-
+    private func runPipeline() async {
         let result: TranscriptionService.Result
         do {
-            result = try await transcriber.transcribe(audioURL: audioURL)
+            result = try await transcriber.finish()
         } catch {
             popup.show(.error(error.localizedDescription))
             popup.autoHide(after: 4)
@@ -247,11 +263,10 @@ final class DictationCoordinator {
 
         let pasted = synthesizeCommandV()
         if pasted {
-            // If the user pinned a language and Whisper acoustically heard
-            // a different one, surface the disagreement — Whisper's language
-            // pin is a soft hint and it'll happily output a different language
-            // if the audio overrides. Without this warning the mismatch looks
-            // like an inexplicable bug to the user.
+            // If the user pinned a language and the audio was heard to be in
+            // a different one, surface the disagreement — the pinned model
+            // transcribes regardless, and without this warning the garbled
+            // result looks like an inexplicable bug to the user.
             let pinned = Prefs.language
             if pinned != "auto",
                let detected = detectedLanguage,

@@ -2,16 +2,16 @@ import Foundation
 
 /// Centralised access to user-tunable preferences, persisted via UserDefaults.
 enum Prefs {
-    /// Language code passed to Whisper. `"auto"` means "let the model detect
-    /// the spoken language on each utterance"; any value from
-    /// `Prefs.supportedLanguages` pins decoding to that language.
+    /// Language to dictate in. `"auto"` means "detect the spoken language on
+    /// each utterance, among `supportedLanguages`"; any other value pins
+    /// decoding to that language.
     static var language: String {
         get { UserDefaults.standard.string(forKey: "language") ?? "auto" }
         set { UserDefaults.standard.set(newValue, forKey: "language") }
     }
 
-    /// Languages exposed in the menu picker. Whisper supports ~100 — these
-    /// are the most commonly used ones; edit this list to taste.
+    /// Languages exposed in the menu picker. TinyASR has models for 75 —
+    /// to add one, list it here and its file in `ModelManager.recognizers`.
     static let supportedLanguages: [(code: String, label: String)] = [
         ("auto", "Automatic"),
         ("en", "English"),

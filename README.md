@@ -17,8 +17,9 @@
 
 ---
 
-Everything runs on your Mac — audio never leaves the machine. MacVibe lives in
-the menubar, has no Dock icon, and stays out of the way until you tap for it.
+Everything runs on your Mac — audio never leaves the machine. The text appears
+as you speak, so you can see what you're about to paste. MacVibe lives in the
+menubar, has no Dock icon, and stays out of the way until you tap for it.
 
 ## Install
 
@@ -28,8 +29,8 @@ Gatekeeper won't complain. Updates install themselves.
 
 Requires an **Apple Silicon** Mac on **macOS 14+**.
 
-On first launch MacVibe downloads its speech model (~1.6 GB, once — updates
-don't re-download it) and asks for two permissions:
+On first launch MacVibe downloads its speech model (~40 MB; the other
+languages follow in the background, ~35 MB each) and asks for two permissions:
 
 - **Microphone** — to hear you.
 - **Accessibility** — to catch the right <kbd>⌥</kbd> tap globally and paste.
@@ -43,19 +44,19 @@ clipboard regardless.
 | --- | --- |
 | **Right <kbd>⌥</kbd>** | Start and stop dictation. A clean tap — holding <kbd>⌥</kbd> for special characters still works. |
 | **Language** | Pin one, or leave on Automatic to detect per utterance. |
-| **Custom Words** | Names and jargon Whisper keeps mishearing, one per line. |
+| **Custom Words** | Names and jargon the speech model keeps mishearing, one per line. |
 | **Refine with Apple Intelligence** | Strips fillers and self-corrections. Needs macOS 26+; off by default. |
 
-A pinned language is a *hint* to Whisper, not a constraint — so when MacVibe
-hears something else, it says so rather than silently handing you the wrong
-language.
+A pinned language is transcribed as that language no matter what — so when
+MacVibe hears something else, it says so rather than silently handing you
+gibberish.
 
 ## How it works
 
 ```
  ┌──────────────┐        ┌─────────────────┐        ┌────────────────┐
- │ HotkeyMonitor│──tap──▶│ DictationCoord. │──wav──▶│  ASR sidecar   │
- │  (CGEventTap)│        │                 │◀─text──│ (whisper.cpp)  │
+ │ HotkeyMonitor│──tap──▶│ DictationCoord. │──pcm──▶│  ASR sidecar   │
+ │  (CGEventTap)│        │                 │◀─text──│   (TinyASR)    │
  └──────────────┘        │                 │        └────────────────┘
                          │                 │──raw──▶┌────────────────┐
                          │                 │        │ RefinementSvc  │
@@ -65,17 +66,23 @@ language.
                          └─────────────────┘
 ```
 
-Transcription runs in a separate process speaking line-delimited JSON over
-stdin/stdout, so the ASR backend can be swapped without touching the app:
+Speech recognition is Telegram's [TinyASR](https://github.com/dkaraush/tinyasr),
+running in a separate process that speaks line-delimited JSON over
+stdin/stdout, so the ASR backend can be swapped without touching the app.
+Audio is streamed in as you talk; a live pass sends back the preview, and when
+you stop the whole recording is decoded once more with full context:
 
 ```jsonc
--> {"cmd":"transcribe","id":"…","audio_path":"/tmp/x.wav","language":"auto"}
-<- {"type":"transcription","id":"…","text":"hello world","detected_language":"en"}
+-> {"cmd":"start","id":"…","language":"auto"}
+-> {"cmd":"audio","pcm":"<base64 16 kHz mono s16le>"}
+<- {"type":"partial","id":"…","text":"hello wor"}
+-> {"cmd":"finish"}
+<- {"type":"transcription","id":"…","text":"Hello world.","detected_language":"en"}
 ```
 
 ## Build from source
 
-Needs Xcode command-line tools, Rust, and CMake (`brew install cmake`).
+Needs Xcode command-line tools and Rust.
 
 ```sh
 git clone https://github.com/natexcvi/mac-vibe.git
@@ -100,4 +107,5 @@ Logs live in `~/Library/Logs/MacVibe.log`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). TinyASR and its models are Apache-2.0
+([RustSidecar/vendor/tinyasr](RustSidecar/vendor/tinyasr/LICENSE)).

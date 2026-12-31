@@ -20,7 +20,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             RustSidecar/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('RustSidecar/Cargo.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('RustSidecar/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       # Ad-hoc signed: verifies the bundle assembles and the Sparkle framework
@@ -41,8 +41,3 @@ jobs:
             echo "✓ ${entry}"
           done
           codesign --verify --strict "${APP}"
-          # A release build must NOT carry the 1.6 GB model.
-          if [ -d "${APP}/Contents/Resources/asr-sidecar/models" ]; then
-            echo "✗ model embedded in a default build"; exit 1
-          fi
-          echo "✓ no embedded model"

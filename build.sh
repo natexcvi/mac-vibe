@@ -5,10 +5,9 @@
 #   SIGN_IDENTITY="Developer ID Application: … (TEAMID)" ./build.sh
 #                                    distribution build, hardened runtime
 #   VERSION=1.2.3 ./build.sh         stamp an explicit marketing version
-#   EMBED_MODEL=1 ./build.sh         embed the whisper weights in the bundle
 #
-# Released builds do NOT embed the model — the app downloads it on first
-# launch (see Sources/MacVibe/ModelManager.swift) so that updates stay small.
+# The bundle carries no speech models — the app downloads them on first launch
+# (see Sources/MacVibe/ModelManager.swift).
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -40,7 +39,7 @@ else
     echo "▸ signing as ${SIGN_IDENTITY}"
 fi
 
-echo "▸ cargo build --release (whisper.cpp sidecar)"
+echo "▸ cargo build --release (TinyASR sidecar)"
 ( cd RustSidecar && cargo build --release ) >/dev/null
 
 echo "▸ swift build (-c ${CONFIG})"
@@ -100,24 +99,6 @@ install_name_tool -add_rpath "@executable_path/../Frameworks" \
 # Helper executables belong in Contents/MacOS. A Mach-O binary under
 # Contents/Resources makes codesign treat the bundle as malformed.
 cp RustSidecar/target/release/macvibe-asr "${APP_DIR}/Contents/MacOS/"
-mkdir -p "${APP_DIR}/Contents/Resources/asr-sidecar"
-cp RustSidecar/setup_model.sh "${APP_DIR}/Contents/Resources/asr-sidecar/"
-chmod +x "${APP_DIR}/Contents/Resources/asr-sidecar/setup_model.sh"
-
-# Optionally embed the whisper model. Off by default: releases ship without it
-# and ModelManager fetches it on first launch.
-MODEL_DIR_SRC="$(pwd)/RustSidecar/models"
-MODEL_DIR_DST="${APP_DIR}/Contents/Resources/asr-sidecar/models"
-if [[ "${EMBED_MODEL:-0}" == "1" ]]; then
-    if ! compgen -G "${MODEL_DIR_SRC}/ggml-*.bin" >/dev/null; then
-        echo "✗ EMBED_MODEL=1 but no model in ${MODEL_DIR_SRC}." >&2
-        echo "  Run RustSidecar/setup_model.sh first." >&2
-        exit 1
-    fi
-    mkdir -p "${MODEL_DIR_DST}"
-    cp "${MODEL_DIR_SRC}"/ggml-*.bin "${MODEL_DIR_DST}/"
-    echo "  (embedded whisper model — bundle is self-contained)"
-fi
 
 # ── signing ───────────────────────────────────────────────────────────────
 # Inside out: nested code first, container last. `--deep` is deprecated by

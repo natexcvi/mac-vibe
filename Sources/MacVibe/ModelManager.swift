@@ -1,33 +1,59 @@
 import CryptoKit
 import Foundation
 
-/// Locates — and on first launch, downloads — the whisper weights the ASR
-/// sidecar runs on.
+/// Downloads and locates the TinyASR model files the ASR sidecar runs on.
 ///
-/// The model is ~1.6 GB. Bundling it would make every release *and every
-/// auto-update* a 1.6 GB download, so the shipped app carries only code and
-/// fetches the weights once into Application Support. Dev builds that embed
-/// the model (`EMBED_MODEL=1 ./build.sh`) are still honoured — the bundled
-/// copy wins and nothing is downloaded.
+/// Each recognizer covers a small language group in ~30–38 MB, so the app
+/// ships with none of them: on first launch it fetches the two shared models
+/// plus one recognizer (~40 MB) and is ready to dictate, then pulls the rest
+/// of the menu's languages in the background.
 enum ModelManager {
-    /// The model we ship against. `sha256` is the HuggingFace LFS object id,
-    /// which lets us verify a 1.6 GB download rather than trusting that the
-    /// transfer completed intact.
-    struct Spec: Sendable {
-        let fileName: String
+    /// A file in the TinyASR HuggingFace repo. `sha256` is the LFS object id,
+    /// so a download is verified rather than trusted to have arrived intact.
+    struct File: Sendable {
+        let name: String
         let sha256: String
         let byteCount: Int64
 
         var remoteURL: URL {
-            URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(fileName)")!
+            URL(string: "https://huggingface.co/TelegramMessenger/TinyASR/resolve/\(ModelManager.revision)/models/\(name)")!
+        }
+
+        var installedURL: URL { ModelManager.directory.appendingPathComponent(name) }
+        var isInstalled: Bool { FileManager.default.fileExists(atPath: installedURL.path) }
+
+        /// A recognizer is named after the languages it covers.
+        var languages: [String] {
+            name.replacingOccurrences(of: ".tzf.gz", with: "").split(separator: "-").map(String.init)
         }
     }
 
-    static let spec = Spec(
-        fileName: "ggml-large-v3-turbo.bin",
-        sha256: "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69",
-        byteCount: 1_624_555_275
-    )
+    /// Pinned so the files always match the checksums below and the vendored
+    /// library version (RustSidecar/vendor/tinyasr).
+    static let revision = "0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239"
+
+    /// Voice activity detection and spoken-language identification, shared by
+    /// every recognizer.
+    static let shared = [
+        File(name: "silero_vad.onnx.gz", sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13", byteCount: 1_936_861),
+        File(name: "tinylid.bin.gz", sha256: "40237963d6012b31ac8a62a3efe887f0a1a1a07ed6dd99bf0b3e48b739029876", byteCount: 3_877_996),
+    ]
+
+    /// The recognizers behind `Prefs.supportedLanguages`. Where a language is
+    /// in two files (English), the first one listed is used — the same one
+    /// the sidecar picks, which sorts by file name.
+    static let recognizers = [
+        File(name: "en-es-it-pt.tzf.gz", sha256: "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20", byteCount: 32_201_841),
+        File(name: "fr-de.tzf.gz", sha256: "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226", byteCount: 32_274_593),
+        File(name: "nl-sv-no-da-is-af.tzf.gz", sha256: "f3953e13b986071c11fc333ae6d9ca973fc0a67e9364fb5203e4ac7082e8d234", byteCount: 38_278_216),
+        File(name: "he.tzf.gz", sha256: "dcda824d137c690816796803af6dfccaab82beb3a1d9387e446803b12aa2d365", byteCount: 37_799_563),
+        File(name: "ar.tzf.gz", sha256: "ab77dcb6a17fd2b4b0d0ecf1534f6b1147ab28dbabcd6e5a4c4340bdd5eeb4e3", byteCount: 31_288_180),
+        File(name: "en-ru-uk.tzf.gz", sha256: "5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53", byteCount: 33_400_935),
+        File(name: "zh.tzf.gz", sha256: "533cd1ccf30fc6f4e0308dfa81f80f0323bacc51a927c1850a24e7a8e176bb59", byteCount: 37_248_428),
+        File(name: "ja.tzf.gz", sha256: "a45ae9ceefd835f445129186d305162ee40a2c7603b2c8bd762e4a51cbb303d7", byteCount: 38_764_152),
+        File(name: "ko.tzf.gz", sha256: "90628502ceb88b0d06f7d47a0d01f2a2c5be7ff5df940050c8a58837396a24f0", byteCount: 37_771_646),
+        File(name: "hi-mr-ur.tzf.gz", sha256: "e3e961db0dfb0fc7508b70015280a1e7aae97d5a458840ca08b7d475e59a94ed", byteCount: 31_845_582),
+    ]
 
     enum ModelError: Error, LocalizedError {
         case checksumMismatch(expected: String, actual: String)
@@ -44,65 +70,67 @@ enum ModelManager {
     }
 
     /// `~/Library/Application Support/MacVibe/models/`.
-    static var supportDirectory: URL {
+    static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("MacVibe/models", isDirectory: true)
     }
 
-    static var installedURL: URL {
-        supportDirectory.appendingPathComponent(spec.fileName)
+    /// The recognizer for a language code; "auto" (or anything unknown) gets
+    /// the first one, so there is always something to dictate with.
+    static func recognizer(for language: String) -> File {
+        recognizers.first { $0.languages.contains(language) } ?? recognizers[0]
     }
 
-    /// A model embedded in the bundle by `EMBED_MODEL=1 ./build.sh`, or the
-    /// dev symlink into `RustSidecar/models`. Any `ggml-*.bin` counts — a dev
-    /// who downloaded `ggml-base.en.bin` shouldn't be forced into the 1.6 GB
-    /// fetch.
-    static var bundledURL: URL? {
-        guard let dir = Bundle.main.resourceURL?
-            .appendingPathComponent("asr-sidecar/models", isDirectory: true),
-            let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path)
-        else { return nil }
-        guard let match = names
-            .filter({ $0.hasPrefix("ggml-") && $0.hasSuffix(".bin") })
-            .sorted()
-            .first
-        else { return nil }
-        return dir.appendingPathComponent(match)
+    /// What must be on disk before the first dictation in `language`.
+    static func essentials(for language: String) -> [File] {
+        shared + [recognizer(for: language)]
     }
 
-    /// Returns a usable model path, downloading it if this is the first run.
-    /// `onProgress` receives 0…1 and fires only while downloading.
-    static func ensureAvailable(
-        onProgress: @escaping @Sendable (Double) -> Void
-    ) async throws -> URL {
-        if let bundled = bundledURL, FileManager.default.fileExists(atPath: bundled.path) {
-            return bundled
+    /// Downloads whichever of `files` are missing, one after another.
+    /// `onProgress` receives 0…1 across all of them and fires only while
+    /// something is actually downloading.
+    static func ensureInstalled(
+        _ files: [File],
+        onProgress: @escaping @Sendable (Double) -> Void = { _ in }
+    ) async throws {
+        let missing = files.filter { !$0.isInstalled }
+        guard !missing.isEmpty else { return }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let total = Double(missing.reduce(0) { $0 + $1.byteCount })
+        var done = 0.0
+        for file in missing {
+            let before = done
+            NSLog("ModelManager: downloading %@ (%.0f MB)", file.name, Double(file.byteCount) / 1e6)
+            let downloaded = try await Downloader(file: file) { fraction in
+                onProgress((before + fraction * Double(file.byteCount)) / total)
+            }.run()
+
+            // Verify before we install. A truncated or tampered file would
+            // otherwise sit in Application Support and fail confusingly at
+            // load time on every subsequent launch.
+            let digest = try sha256(of: downloaded)
+            guard digest == file.sha256 else {
+                try? FileManager.default.removeItem(at: downloaded)
+                throw ModelError.checksumMismatch(expected: file.sha256, actual: digest)
+            }
+
+            // Move into place only once verified: the sidecar treats every
+            // recognizer in the directory as usable.
+            try? FileManager.default.removeItem(at: file.installedURL)
+            try FileManager.default.moveItem(at: downloaded, to: file.installedURL)
+            done += Double(file.byteCount)
         }
-        let installed = installedURL
-        if FileManager.default.fileExists(atPath: installed.path) {
-            return installed
+    }
+
+    /// Versions before 0.2 ran on a 1.6 GB whisper.cpp model in this same
+    /// directory; nothing reads it any more.
+    static func removeLegacyModels() {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        for name in names where name.hasPrefix("ggml-") && name.hasSuffix(".bin") {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            NSLog("ModelManager: removed legacy model %@", name)
         }
-
-        try FileManager.default.createDirectory(at: supportDirectory, withIntermediateDirectories: true)
-
-        NSLog("ModelManager: downloading %@ (%.1f GB)", spec.fileName, Double(spec.byteCount) / 1e9)
-        let downloaded = try await Downloader(spec: spec, onProgress: onProgress).run()
-
-        // Verify before we install. A truncated or tampered file would
-        // otherwise sit in Application Support and fail confusingly at load
-        // time on every subsequent launch.
-        let digest = try sha256(of: downloaded)
-        guard digest == spec.sha256 else {
-            try? FileManager.default.removeItem(at: downloaded)
-            throw ModelError.checksumMismatch(expected: spec.sha256, actual: digest)
-        }
-
-        // Move into place only once verified, so a crash mid-download never
-        // leaves a half-file that looks installed.
-        try? FileManager.default.removeItem(at: installed)
-        try FileManager.default.moveItem(at: downloaded, to: installed)
-        NSLog("ModelManager: installed %@", installed.path)
-        return installed
     }
 
     private static func sha256(of url: URL) throws -> String {
@@ -118,26 +146,27 @@ enum ModelManager {
 
 /// URLSession download wrapped for async/await, with resume across attempts.
 ///
-/// A 1.6 GB transfer over a flaky connection will fail sometimes; discarding
-/// a gigabyte of progress on a dropped connection is not acceptable, so we
-/// hold onto the resume data and continue from where we stopped.
+/// Transfers over a flaky connection fail sometimes, so we hold onto the
+/// resume data and continue from where we stopped.
 private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let spec: ModelManager.Spec
+    private let file: ModelManager.File
     private let onProgress: @Sendable (Double) -> Void
     private var continuation: CheckedContinuation<URL, Error>?
     private lazy var session = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
 
     /// Where a completed download is parked before checksumming. Not the final
-    /// install path — see `ModelManager.ensureAvailable`.
+    /// install path — see `ModelManager.ensureInstalled`.
     private let stagingURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("macvibe-model-\(UUID().uuidString).part")
 
-    init(spec: ModelManager.Spec, onProgress: @escaping @Sendable (Double) -> Void) {
-        self.spec = spec
+    init(file: ModelManager.File, onProgress: @escaping @Sendable (Double) -> Void) {
+        self.file = file
         self.onProgress = onProgress
     }
 
     func run(maxAttempts: Int = 3) async throws -> URL {
+        // The session holds its delegate (us) until it is invalidated.
+        defer { session.finishTasksAndInvalidate() }
         var resumeData: Data?
         var lastError: Error?
 
@@ -163,7 +192,7 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked
         try await withCheckedThrowingContinuation { cont in
             self.continuation = cont
             let task = resumeData.map { session.downloadTask(withResumeData: $0) }
-                ?? session.downloadTask(with: spec.remoteURL)
+                ?? session.downloadTask(with: file.remoteURL)
             task.resume()
         }
     }
@@ -183,7 +212,7 @@ private final class Downloader: NSObject, URLSessionDownloadDelegate, @unchecked
     ) {
         // A resumed task reports the *expected* total for the whole file, but
         // some servers report -1; fall back to the size we pinned.
-        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : spec.byteCount
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : file.byteCount
         onProgress(min(1.0, Double(totalBytesWritten) / Double(total)))
     }
 

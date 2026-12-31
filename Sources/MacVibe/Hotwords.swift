@@ -1,19 +1,16 @@
 import AppKit
 import Foundation
 
-/// User-managed glossary of proper nouns and technical jargon that Whisper
-/// tends to mishear. Pulled into the model's `initial_prompt` on each
-/// transcription so it biases (softly) toward those terms.
+/// User-managed glossary of proper nouns and technical jargon that the speech
+/// model tends to mishear. Passed to the sidecar with each dictation, where it
+/// biases decoding (softly) toward those terms.
 ///
 /// Storage: a plain text file at
 ///   ~/Library/Application Support/MacVibe/hotwords.txt
 /// — one term per line, blank lines and lines starting with `#` ignored.
 ///
-/// Why this works: Whisper's `initial_prompt` conditions decoding as if the
-/// transcript already started with that text. The model expects the listed
-/// words to appear and decodes them more readily. It's a *soft* bias, not a
-/// hard constraint, so don't dump a thousand words into it (~50–100 is the
-/// sweet spot — much more begins to drift the general transcription).
+/// It's a *soft* bias, not a hard constraint: the listed phrases score higher
+/// in the model's beam search, so keep the list to terms that matter.
 enum Hotwords {
     /// Path to the user-editable glossary file.
     static let storeURL: URL = {
@@ -45,7 +42,7 @@ enum Hotwords {
             # MacVibe custom dictionary — one term per line.
             #
             # Add proper nouns, names, technical terms, and any other words
-            # Whisper tends to mishear. These are passed to the speech model
+            # the speech model tends to mishear. These are passed to it
             # as a soft bias on each transcription.
             #
             # Lines starting with # are ignored. Keep the list to a few dozen
@@ -57,7 +54,7 @@ enum Hotwords {
             # Claude
             # MacVibe
             # SwiftUI
-            # whisper.cpp
+            # TinyASR
             """
         try? template.write(to: storeURL, atomically: true, encoding: .utf8)
     }

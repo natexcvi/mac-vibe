@@ -1,59 +1,59 @@
 import Foundation
 
-/// Line-delimited JSON bridge to a transcription sidecar process.
+/// Line-delimited JSON bridge to the ASR sidecar (RustSidecar/src/main.rs).
 ///
-/// Requests  (stdin):  {"cmd":"transcribe","id":"<uuid>","audio_path":"/tmp/x.wav"}\n
-/// Responses (stdout):
-///   {"type":"status","state":"loading|ready|error", ...}
-///   {"type":"transcription","id":"<uuid>","text":"..."}
-///   {"type":"error","id":"<uuid>","error":"..."}
+/// Audio is streamed while the user is still talking, so the sidecar can send
+/// back the text as it forms:
 ///
-/// The sidecar is expected to run VibeVoice-ASR (see PythonSidecar/transcribe.py).
-/// Swapping in a Rust/whisper.cpp sidecar is a drop-in replacement as long as the
-/// JSON protocol is preserved.
+///   -> {"cmd":"start","id":"<uuid>","language":"auto","candidates":[…],"hotwords":[…]}
+///   -> {"cmd":"audio","pcm":"<base64 of 16 kHz mono s16le>"}
+///   -> {"cmd":"finish"}
+///   <- {"type":"status","state":"ready|error", ...}
+///   <- {"type":"partial","id":"<uuid>","text":"..."}
+///   <- {"type":"transcription","id":"<uuid>","text":"...","detected_language":"en"}
+///   <- {"type":"error","id":"<uuid>","error":"..."}
 ///
 /// Marked `@unchecked Sendable`: all mutable state is touched only from `queue`.
 final class TranscriptionService: @unchecked Sendable {
     enum ServiceError: Error, LocalizedError {
         case notLaunched
         case sidecarFailed(String)
-        case timeout
 
         var errorDescription: String? {
             switch self {
             case .notLaunched: return "Transcription sidecar not running"
             case .sidecarFailed(let msg): return msg
-            case .timeout: return "Transcription timed out"
             }
         }
     }
 
     struct Result {
         let text: String
-        /// Whisper's acoustic guess at the language (separate probe, not the
-        /// pinned language). May be nil if detection failed.
+        /// The language the audio was heard to be in, independent of any
+        /// pinned language. Nil if there was no speech.
         let detectedLanguage: String?
     }
 
     var onStatusChange: ((String) -> Void)?
+    /// Live text of the dictation in progress. Called on a background queue.
+    var onPartial: ((String) -> Void)?
 
     private var process: Process?
     private var stdinHandle: FileHandle?
     private var buffer = Data()
     private let queue = DispatchQueue(label: "com.libman.macvibe.transcription", qos: .userInitiated)
 
-    private var pending: [String: CheckedContinuation<Result, Error>] = [:]
-    private var isReady = false
-    private var readyWaiters: [CheckedContinuation<Void, Error>] = []
+    /// The dictation being streamed, its outcome if that arrived before
+    /// `finish()` asked for it, and whoever is waiting in `finish()`.
+    private var currentID: String?
+    private var outcome: Swift.Result<Result, Error>?
+    private var waiter: CheckedContinuation<Result, Error>?
 
-    /// `modelPath` is resolved by `ModelManager` (bundled copy, or the one
-    /// downloaded on first launch) and handed to the sidecar explicitly rather
-    /// than left to its own filesystem search.
-    func launch(modelPath: URL) {
-        queue.async { [weak self] in self?.launchInternal(modelPath: modelPath) }
+    func launch(modelDirectory: URL) {
+        queue.async { [weak self] in self?.launchInternal(modelDirectory: modelDirectory) }
     }
 
-    private func launchInternal(modelPath: URL) {
+    private func launchInternal(modelDirectory: URL) {
         guard process == nil else { return }
 
         // Bundled at <App>/Contents/MacOS/macvibe-asr — helper executables
@@ -83,12 +83,7 @@ final class TranscriptionService: @unchecked Sendable {
         proc.arguments = []
 
         var env = ProcessInfo.processInfo.environment
-        env["MACVIBE_MODEL_PATH"] = modelPath.path
-        // GGML_METAL_PATH_RESOURCES helps whisper.cpp locate Metal shaders if
-        // it's bundled in a non-default layout.
-        if let resources = Bundle.main.resourceURL {
-            env["GGML_METAL_PATH_RESOURCES"] = resources.path
-        }
+        env["MACVIBE_MODEL_DIR"] = modelDirectory.path
         proc.environment = env
 
         let inPipe = Pipe()
@@ -114,10 +109,9 @@ final class TranscriptionService: @unchecked Sendable {
 
         proc.terminationHandler = { [weak self] _ in
             self?.queue.async {
-                self?.failAllPending(ServiceError.sidecarFailed("sidecar exited"))
+                self?.settle(.failure(ServiceError.sidecarFailed("sidecar exited")))
                 self?.process = nil
                 self?.stdinHandle = nil
-                self?.isReady = false
                 self?.onStatusChange?("sidecar exited")
             }
         }
@@ -126,7 +120,6 @@ final class TranscriptionService: @unchecked Sendable {
             try proc.run()
             process = proc
             stdinHandle = inPipe.fileHandleForWriting
-            onStatusChange?("loading model…")
         } catch {
             NSLog("TranscriptionService: failed to launch sidecar: \(error)")
             onStatusChange?("sidecar failed to launch")
@@ -147,38 +140,28 @@ final class TranscriptionService: @unchecked Sendable {
     }
 
     private func handleMessage(_ obj: [String: Any]) {
-        let type = obj["type"] as? String ?? ""
-
-        switch type {
+        let id = obj["id"] as? String
+        switch obj["type"] as? String ?? "" {
         case "status":
-            let state = obj["state"] as? String ?? ""
-            onStatusChange?(state)
-            if state == "ready" {
-                isReady = true
-                let waiters = readyWaiters
-                readyWaiters = []
-                for w in waiters { w.resume() }
-            } else if state == "error" {
-                let msg = obj["error"] as? String ?? "sidecar init failed"
-                let waiters = readyWaiters
-                readyWaiters = []
-                for w in waiters { w.resume(throwing: ServiceError.sidecarFailed(msg)) }
+            onStatusChange?(obj["state"] as? String ?? "")
+
+        case "partial":
+            if id == currentID, let text = obj["text"] as? String {
+                onPartial?(text)
             }
 
         case "transcription":
-            guard let id = obj["id"] as? String else { return }
-            let cont = pending.removeValue(forKey: id)
+            guard id == currentID else { return }
             if let text = obj["text"] as? String {
-                let detected = obj["detected_language"] as? String
-                cont?.resume(returning: Result(text: text, detectedLanguage: detected))
+                settle(.success(Result(text: text, detectedLanguage: obj["detected_language"] as? String)))
             } else {
-                cont?.resume(throwing: ServiceError.sidecarFailed("missing text"))
+                settle(.failure(ServiceError.sidecarFailed("missing text")))
             }
 
         case "error":
             let msg = obj["error"] as? String ?? "unknown sidecar error"
-            if let id = obj["id"] as? String, let cont = pending.removeValue(forKey: id) {
-                cont.resume(throwing: ServiceError.sidecarFailed(msg))
+            if id == currentID {
+                settle(.failure(ServiceError.sidecarFailed(msg)))
             } else {
                 NSLog("sidecar error (unbound): %@", msg)
             }
@@ -188,57 +171,75 @@ final class TranscriptionService: @unchecked Sendable {
         }
     }
 
-    private func failAllPending(_ error: Error) {
-        for (_, cont) in pending { cont.resume(throwing: error) }
-        pending.removeAll()
-        for w in readyWaiters { w.resume(throwing: error) }
-        readyWaiters.removeAll()
-    }
-
-    func waitReady(timeout: TimeInterval = 120) async throws {
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            queue.async {
-                if self.isReady { cont.resume(); return }
-                if self.process == nil {
-                    cont.resume(throwing: ServiceError.notLaunched)
-                    return
-                }
-                self.readyWaiters.append(cont)
-            }
+    /// Records how the current dictation ended, handing it to `finish()` if
+    /// that is already waiting.
+    private func settle(_ result: Swift.Result<Result, Error>) {
+        guard currentID != nil else { return }
+        if let waiter = waiter {
+            self.waiter = nil
+            currentID = nil
+            waiter.resume(with: result)
+        } else {
+            outcome = result
         }
     }
 
-    func transcribe(audioURL: URL) async throws -> Result {
-        try await waitReady()
+    private func send(_ payload: [String: Any]) {
+        guard let handle = stdinHandle,
+              let data = try? JSONSerialization.data(withJSONObject: payload) else {
+            settle(.failure(ServiceError.notLaunched))
+            return
+        }
+        do {
+            try handle.write(contentsOf: data + [0x0A])
+        } catch {
+            settle(.failure(error))
+        }
+    }
+
+    /// Starts a dictation. Follow with `append(_:)` for each chunk of audio
+    /// and `finish()` for the text.
+    func begin() {
         let id = UUID().uuidString
-        var payload: [String: Any] = [
-            "cmd": "transcribe",
+        let payload: [String: Any] = [
+            "cmd": "start",
             "id": id,
-            "audio_path": audioURL.path
+            "language": Prefs.language,
+            // In "auto" the sidecar chooses among these, not among every
+            // language its model files happen to include.
+            "candidates": Prefs.supportedLanguages.map(\.code).filter { $0 != "auto" },
+            "hotwords": Hotwords.current(),
         ]
-        let hotwords = Hotwords.current()
-        if !hotwords.isEmpty {
-            payload["hotwords"] = hotwords
+        queue.async {
+            self.currentID = id
+            self.outcome = nil
+            self.send(payload)
         }
-        // Always include language; "auto" tells the sidecar to let Whisper
-        // detect on a per-utterance basis.
-        payload["language"] = Prefs.language
-        let data = try JSONSerialization.data(withJSONObject: payload)
+    }
 
-        return try await withCheckedThrowingContinuation { cont in
+    /// 16 kHz mono 16-bit PCM.
+    func append(_ pcm: Data) {
+        queue.async {
+            guard self.currentID != nil, self.outcome == nil else { return }
+            self.send(["cmd": "audio", "pcm": pcm.base64EncodedString()])
+        }
+    }
+
+    /// Ends the dictation and returns its full-context transcription.
+    func finish() async throws -> Result {
+        try await withCheckedThrowingContinuation { cont in
             queue.async {
-                guard let handle = self.stdinHandle else {
+                guard self.currentID != nil else {
                     cont.resume(throwing: ServiceError.notLaunched)
                     return
                 }
-                self.pending[id] = cont
-                do {
-                    try handle.write(contentsOf: data)
-                    try handle.write(contentsOf: Data([0x0A]))
-                } catch {
-                    self.pending.removeValue(forKey: id)
-                    cont.resume(throwing: error)
+                if let outcome = self.outcome {
+                    self.currentID = nil
+                    cont.resume(with: outcome)
+                    return
                 }
+                self.waiter = cont
+                self.send(["cmd": "finish"])
             }
         }
     }

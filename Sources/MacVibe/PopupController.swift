@@ -4,14 +4,15 @@ import Combine
 
 enum PopupState: Equatable {
     case hidden
-    /// First launch: fetching the whisper weights. `fraction` is 0…1.
+    /// First launch: fetching the speech model. `fraction` is 0…1.
     case downloadingModel(fraction: Double)
-    case recording
+    /// Listening, with the text recognized so far (empty until there is some).
+    case recording(String)
     case transcribing
     case refining(String)
     case done(String)
-    /// Pasted, but the language Whisper acoustically detected disagrees with
-    /// what the user pinned in the menu — text is shown alongside the warning.
+    /// Pasted, but the language heard in the audio disagrees with what the
+    /// user pinned in the menu — text is shown alongside the warning.
     case doneWithLanguageWarning(text: String, detected: String, pinned: String)
     case error(String)
 }
@@ -34,7 +35,7 @@ final class PopupController {
 
         ensurePanel()
         viewModel.state = state
-        viewModel.pulse = (state == .recording)
+        if case .recording = state { viewModel.pulse = true } else { viewModel.pulse = false }
 
         // Only reorder the window when it's not already on screen. Calling
         // orderFrontRegardless on every state tick (e.g. each refinement

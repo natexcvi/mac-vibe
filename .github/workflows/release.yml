@@ -16,8 +16,7 @@ permissions:
 
 jobs:
   release:
-    # arm64 runner: the sidecar links whisper.cpp with Metal, and the app is
-    # Apple-Silicon only.
+    # arm64 runner: the app is Apple-Silicon only.
     runs-on: macos-15
     timeout-minutes: 60
 
@@ -49,7 +48,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             RustSidecar/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('RustSidecar/Cargo.toml') }}
+          key: cargo-${{ runner.os }}-${{ hashFiles('RustSidecar/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Import Developer ID certificate

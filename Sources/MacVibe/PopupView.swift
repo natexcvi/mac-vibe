@@ -65,19 +65,24 @@ struct PopupView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Setting up MacVibe…").font(.system(size: 14, weight: .semibold))
                 ProgressView(value: fraction).progressViewStyle(.linear)
-                Text("Downloading speech model — \(Int(fraction * 100))% of 1.6 GB")
+                Text("Downloading speech model — \(Int(fraction * 100))%")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
-        case .recording:
+        case .recording(let text):
             VStack(alignment: .leading, spacing: 2) {
-                Text("Listening…").font(.system(size: 14, weight: .semibold))
+                if text.isEmpty {
+                    Text("Listening…").font(.system(size: 14, weight: .semibold))
+                } else {
+                    // Live preview: keep the newest words in view.
+                    Text(text).font(.system(size: 13)).lineLimit(3).truncationMode(.head)
+                }
                 Text("Tap right ⌥ again to finish").font(.system(size: 11)).foregroundStyle(.secondary)
             }
         case .transcribing:
             VStack(alignment: .leading, spacing: 2) {
                 Text("Transcribing…").font(.system(size: 14, weight: .semibold))
-                Text("Whisper large-v3-turbo").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text("TinyASR").font(.system(size: 11)).foregroundStyle(.secondary)
             }
         case .refining(let text):
             VStack(alignment: .leading, spacing: 2) {
